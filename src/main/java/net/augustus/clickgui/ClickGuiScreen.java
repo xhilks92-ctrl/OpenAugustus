@@ -6,6 +6,7 @@ import net.augustus.events.listeners.GuiScaleListener;
 import net.augustus.events.listeners.RenderGuiBackgroundListener;
 import net.augustus.render.RenderUtil;
 import net.augustus.settings.BlurShadowSettings;
+import net.augustus.stream.StreamProof;
 import net.augustus.ui.UiIconResources;
 import net.augustus.ui.config.ConfigSystemPanel;
 import net.augustus.utils.audio.ClientSounds;
@@ -99,7 +100,8 @@ public class ClickGuiScreen extends GuiScreen {
       this.centerY = (int)((float)this.framebufferHeight / 2.0F);
       byte b = 6;
       if (!this.mainWindow.isFullScreen() && !this.configPanel.isFullScreen()) {
-         BlurShadowManager.enableOneShotPass(ClientManagers.moduleManager.clickGui.clickGui.isBlurActive(), ClientManagers.moduleManager.clickGui.clickGui.isShadowActive());
+         boolean effects = !StreamProof.isEnabled();
+         BlurShadowManager.enableOneShotPass(effects && ClientManagers.moduleManager.clickGui.clickGui.isBlurActive(), effects && ClientManagers.moduleManager.clickGui.clickGui.isShadowActive());
          Color color = new Color(40, 39, 39, MathHelper.clamp_int((int)ClientManagers.moduleManager.clickGui.alpha.getValue(), 0, 255));
          BlurShadowManager.submitRenderTask(false, shaderRenderPass -> this.renderDockBackgroundPass(b, shaderRenderPass));
          if (this.isMouseOver(this.centerX - 43 - b, (byte)0, (byte)42, 37 + b, mouseX, mouseY)) {

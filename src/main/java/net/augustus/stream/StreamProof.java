@@ -324,7 +324,7 @@ public final class StreamProof {
       return mc.currentScreen instanceof ClickGuiScreen;
    }
 
-   private static boolean isEnabled() {
+   public static boolean isEnabled() {
       return SUPPORTED && ClientManagers.moduleManager != null
          && ClientManagers.moduleManager.clickGui != null
          && ClientManagers.moduleManager.clickGui.streamProof.getValue();

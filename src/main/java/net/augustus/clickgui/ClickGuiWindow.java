@@ -11,6 +11,7 @@ import net.augustus.settings.property.IntegerProperty;
 import net.augustus.utils.audio.ClientSounds;
 import net.augustus.utils.render.BlurShadowManager;
 import net.augustus.utils.render.ColorUtil;
+import net.augustus.stream.StreamProof;
 import net.augustus.utils.render.ShaderRenderPass;
 import java.awt.Color;
 import java.io.IOException;
@@ -114,7 +115,8 @@ public class ClickGuiWindow extends AbstractFeature implements MC {
          n -= this.getX();
          n2 -= this.getY();
          GL11.glTranslatef((float)this.getX(), (float)this.getY(), 0.0F);
-         BlurShadowManager.enableOneShotPass(ClientManagers.moduleManager.clickGui.clickGui.isBlurActive(), clickGui.clickGui.isShadowActive());
+         boolean effects = !StreamProof.isEnabled();
+         BlurShadowManager.enableOneShotPass(effects && clickGui.clickGui.isBlurActive(), effects && clickGui.clickGui.isShadowActive());
          int colorInt = clickGui.backgroundColor.getColorInt((byte)0);
          BlurShadowManager.submitRenderTask(false, shaderRenderPass -> this.renderBackgroundPass(colorInt, clickGui, shaderRenderPass));
          int colorInt2 = clickGui.headerColor.getColorInt((byte)0);

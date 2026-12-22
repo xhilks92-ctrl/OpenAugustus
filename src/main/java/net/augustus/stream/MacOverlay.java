@@ -28,22 +28,32 @@ import org.lwjgl.opengl.GL11;
 
 final class MacOverlay implements Overlay {
    private static final long FRAME_INTERVAL = 15_000_000L;
+   private static final long CONTENT_QUERY = 50_000_000L;
+   private static final long CONTENT_SETTLE = 500_000_000L;
    private static final int GL_BGRA = 0x80E1;
    private static final int GL_UNSIGNED_BYTE = 0x1401;
    private static final long WINDOW_BEHAVIOR = 321L;
+   private static final long OVERLAY_LEVEL = 1000L;
 
    private static Function msgSend;
    private static Pointer selSetSharingType;
    private static Pointer selSetIgnoresMouseEvents;
    private static Pointer selSetHasShadow;
    private static Pointer selSetCollectionBehavior;
+   private static Pointer selSetLevel;
+   private static Pointer selOrderFrontRegardless;
    private static Pointer selSharingType;
 
    private final Window window;
    private final Object lock = new Object();
    private final AtomicBoolean repaintQueued = new AtomicBoolean();
-   private int offsetX;
-   private int offsetY;
+   private int contentX;
+   private int contentY;
+   private int contentWidth;
+   private int contentHeight;
+   private boolean contentKnown;
+   private long lastContentQuery;
+   private long contentChangedAt;
    private Canvas canvas;
    private long nsWindow;
    private BufferedImage image;
@@ -64,12 +74,9 @@ final class MacOverlay implements Overlay {
    private int lastWidth = -1;
    private int lastHeight = -1;
    private long lastFrame;
-   private long lastOffsetUpdate;
 
-   private MacOverlay(Window window, int offsetX, int offsetY) {
+   private MacOverlay(Window window) {
       this.window = window;
-      this.offsetX = offsetX;
-      this.offsetY = offsetY;
    }
 
    static MacOverlay create() {
@@ -90,11 +97,9 @@ final class MacOverlay implements Overlay {
          return null;
       }
 
-      int offsetX = game.x - Display.getX();
-      int offsetY = game.y + (game.height - height) - Display.getY();
       final MacOverlay[] created = new MacOverlay[1];
       Runnable task = () -> {
-         created[0] = createOnEdt(offsetX, offsetY);
+         created[0] = createOnEdt();
       };
 
       try {
@@ -110,7 +115,7 @@ final class MacOverlay implements Overlay {
       return created[0];
    }
 
-   private static MacOverlay createOnEdt(int offsetX, int offsetY) {
+   private static MacOverlay createOnEdt() {
       Window window = new Window((Frame)null);
       window.setFocusableWindowState(false);
       window.setAutoRequestFocus(false);
@@ -118,7 +123,7 @@ final class MacOverlay implements Overlay {
       window.setBackground(Color.BLACK);
       window.setSize(1, 1);
 
-      MacOverlay overlay = new MacOverlay(window, offsetX, offsetY);
+      MacOverlay overlay = new MacOverlay(window);
       overlay.canvas = overlay.new Surface();
       window.add(overlay.canvas);
       window.addNotify();
@@ -160,6 +165,8 @@ final class MacOverlay implements Overlay {
       selSetIgnoresMouseEvents = objc.sel_registerName("setIgnoresMouseEvents:");
       selSetHasShadow = objc.sel_registerName("setHasShadow:");
       selSetCollectionBehavior = objc.sel_registerName("setCollectionBehavior:");
+      selSetLevel = objc.sel_registerName("setLevel:");
+      selOrderFrontRegardless = objc.sel_registerName("orderFrontRegardless");
       selSharingType = objc.sel_registerName("sharingType");
    }
 
@@ -182,16 +189,17 @@ final class MacOverlay implements Overlay {
          return;
       }
 
+      this.updateContent(now, !wasActive);
+      if (!this.contentKnown || now - this.contentChangedAt < CONTENT_SETTLE) {
+         this.hide();
+         return;
+      }
+
       this.requestedVisible = true;
-      this.updateOffset(now, !wasActive);
-      int contentWidth = Display.getWidth();
-      int contentHeight = Display.getHeight();
-      int contentX = Display.getX() + this.offsetX;
-      int contentY = Display.getY() + this.offsetY;
-      int targetX = contentX + Math.round((float)x * contentWidth / frameWidth);
-      int targetY = contentY + Math.round((float)y * contentHeight / frameHeight);
-      int targetWidth = Math.max(1, Math.round((float)width * contentWidth / frameWidth));
-      int targetHeight = Math.max(1, Math.round((float)height * contentHeight / frameHeight));
+      int targetX = this.contentX + Math.round((float)x * this.contentWidth / frameWidth);
+      int targetY = this.contentY + Math.round((float)y * this.contentHeight / frameHeight);
+      int targetWidth = Math.max(1, Math.round((float)width * this.contentWidth / frameWidth));
+      int targetHeight = Math.max(1, Math.round((float)height * this.contentHeight / frameHeight));
       boolean moved = targetX != this.frameX || targetY != this.frameY
          || targetWidth != this.frameWidth || targetHeight != this.frameHeight;
       if (this.visible && !moved && now - this.lastFrame < FRAME_INTERVAL) {
@@ -221,20 +229,37 @@ final class MacOverlay implements Overlay {
       this.scheduleRepaint();
    }
 
-   private void updateOffset(long now, boolean force) {
-      if (!force && now - this.lastOffsetUpdate < 100_000_000L) {
+   private void updateContent(long now, boolean force) {
+      if (!force && now - this.lastContentQuery < CONTENT_QUERY) {
          return;
       }
 
-      this.lastOffsetUpdate = now;
+      this.lastContentQuery = now;
+      MacWindows.WindowInfo game;
       try {
-         MacWindows.WindowInfo game = MacWindows.findGameWindow();
-         if (game != null) {
-            int height = Display.getHeight();
-            this.offsetX = game.x - Display.getX();
-            this.offsetY = game.y + (game.height - height) - Display.getY();
-         }
+         game = MacWindows.findGameWindow();
       } catch (Throwable ignored) {
+         game = null;
+      }
+
+      if (game == null) {
+         this.contentKnown = false;
+         this.contentChangedAt = now;
+         return;
+      }
+
+      int width = Display.getWidth();
+      int height = Display.getHeight();
+      int x = game.x;
+      int y = game.y + (game.height - height);
+      if (!this.contentKnown || Math.abs(x - this.contentX) > 1 || Math.abs(y - this.contentY) > 1
+         || width != this.contentWidth || height != this.contentHeight) {
+         this.contentX = x;
+         this.contentY = y;
+         this.contentWidth = width;
+         this.contentHeight = height;
+         this.contentKnown = true;
+         this.contentChangedAt = now;
       }
    }
 
@@ -281,12 +306,14 @@ final class MacOverlay implements Overlay {
             this.lastWidth = width;
             this.lastHeight = height;
             this.applyNativeProperties();
+            orderFrontRegardless(this.nsWindow);
          }
 
          if (!this.window.isVisible()) {
             this.applyNativeProperties();
             this.window.setVisible(true);
             this.applyNativeProperties();
+            orderFrontRegardless(this.nsWindow);
             this.visible = true;
          }
 
@@ -311,6 +338,7 @@ final class MacOverlay implements Overlay {
       setIgnoresMouseEvents(this.nsWindow, true);
       setHasShadow(this.nsWindow, false);
       setCollectionBehavior(this.nsWindow, WINDOW_BEHAVIOR);
+      setLevel(this.nsWindow, OVERLAY_LEVEL);
    }
 
    @Override
@@ -381,6 +409,14 @@ final class MacOverlay implements Overlay {
       } catch (Throwable ignored) {
          return 0L;
       }
+   }
+
+   private static void setLevel(long nsWindow, long level) {
+      msgSend.invoke(Void.class, new Object[]{Pointer.createConstant(nsWindow), selSetLevel, Long.valueOf(level)});
+   }
+
+   private static void orderFrontRegardless(long nsWindow) {
+      msgSend.invoke(Void.class, new Object[]{Pointer.createConstant(nsWindow), selOrderFrontRegardless});
    }
 
    private static void setSharingType(long nsWindow, int sharingType) {
