@@ -208,8 +208,9 @@ final class WindowsOverlay implements Overlay {
    }
 
    @Override
-   public void update(Framebuffer source, int width, int height, long now) {
-      if (width <= 0 || height <= 0) {
+   public void update(Framebuffer source, int frameWidth, int frameHeight, int x, int y, int width, int height, long now) {
+      if (frameWidth <= 0 || frameHeight <= 0 || width <= 0 || height <= 0
+         || x < 0 || y < 0 || x + width > frameWidth || y + height > frameHeight) {
          return;
       }
 
@@ -220,7 +221,27 @@ final class WindowsOverlay implements Overlay {
          return;
       }
 
-      if (this.visible && now - this.lastFrame < FRAME_INTERVAL) {
+      WinDef.RECT client = new WinDef.RECT();
+      if (!User32.INSTANCE.GetClientRect(this.gameWindow, client) || client.right <= client.left || client.bottom <= client.top) {
+         this.hide();
+         return;
+      }
+
+      WinDef.POINT origin = new WinDef.POINT();
+      if (!User32Ext.INSTANCE.ClientToScreen(this.gameWindow, origin)) {
+         this.hide();
+         return;
+      }
+
+      int clientWidth = client.right - client.left;
+      int clientHeight = client.bottom - client.top;
+      int targetX = origin.x + Math.round((float)x * clientWidth / frameWidth);
+      int targetY = origin.y + Math.round((float)y * clientHeight / frameHeight);
+      int targetWidth = Math.max(1, Math.round((float)width * clientWidth / frameWidth));
+      int targetHeight = Math.max(1, Math.round((float)height * clientHeight / frameHeight));
+      boolean moved = targetX != this.lastX || targetY != this.lastY
+         || targetWidth != this.lastWidth || targetHeight != this.lastHeight;
+      if (this.visible && !moved && now - this.lastFrame < FRAME_INTERVAL) {
          return;
       }
 
@@ -232,24 +253,18 @@ final class WindowsOverlay implements Overlay {
          this.lastFrame = now;
          source.bindFramebuffer(false);
          try {
-            OpenGL.INSTANCE.glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, this.bits);
+            OpenGL.INSTANCE.glReadPixels(x, frameHeight - (y + height), width, height, GL_BGRA, GL_UNSIGNED_BYTE, this.bits);
          } finally {
             source.unbindFramebuffer();
          }
       }
 
-      WinDef.POINT origin = new WinDef.POINT();
-      if (!User32Ext.INSTANCE.ClientToScreen(this.gameWindow, origin)) {
-         this.hide();
-         return;
-      }
-
-      if (origin.x != this.lastX || origin.y != this.lastY || width != this.lastWidth || height != this.lastHeight) {
-         User32.INSTANCE.SetWindowPos(this.window, HWND_TOPMOST, origin.x, origin.y, width, height, SWP_NOACTIVATE);
-         this.lastX = origin.x;
-         this.lastY = origin.y;
-         this.lastWidth = width;
-         this.lastHeight = height;
+      if (moved) {
+         User32.INSTANCE.SetWindowPos(this.window, HWND_TOPMOST, targetX, targetY, targetWidth, targetHeight, SWP_NOACTIVATE);
+         this.lastX = targetX;
+         this.lastY = targetY;
+         this.lastWidth = targetWidth;
+         this.lastHeight = targetHeight;
       }
 
       if (!this.visible) {
@@ -270,7 +285,9 @@ final class WindowsOverlay implements Overlay {
 
          WinDef.HDC dc = User32.INSTANCE.GetDC(this.window);
          if (dc != null) {
-            GDI32.INSTANCE.BitBlt(dc, 0, 0, this.bitmapWidth, this.bitmapHeight, this.memoryDc, 0, 0, SRCCOPY);
+            int width = this.lastWidth > 0 ? this.lastWidth : this.bitmapWidth;
+            int height = this.lastHeight > 0 ? this.lastHeight : this.bitmapHeight;
+            Gdi32Ext.INSTANCE.StretchBlt(dc, 0, 0, width, height, this.memoryDc, 0, 0, this.bitmapWidth, this.bitmapHeight, SRCCOPY);
             User32.INSTANCE.ReleaseDC(this.window, dc);
          }
       }
@@ -333,6 +350,12 @@ final class WindowsOverlay implements Overlay {
       boolean ClientToScreen(WinDef.HWND hwnd, WinDef.POINT point);
 
       boolean ValidateRect(WinDef.HWND hwnd, WinDef.RECT rect);
+   }
+
+   private interface Gdi32Ext extends StdCallLibrary {
+      Gdi32Ext INSTANCE = Native.load("gdi32", Gdi32Ext.class);
+
+      boolean StretchBlt(WinDef.HDC destination, int x, int y, int width, int height, WinDef.HDC source, int sourceX, int sourceY, int sourceWidth, int sourceHeight, int operation);
    }
 
    private interface OpenGL extends StdCallLibrary {

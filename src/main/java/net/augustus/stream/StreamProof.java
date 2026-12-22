@@ -16,46 +16,151 @@ public final class StreamProof {
    private static final int COLOR_ATTACHMENT0 = 0x8CE0;
    private static final int TEXTURE_BINDING = 0x8069;
    private static final int READ_BUFFER = 0x0C02;
+   private static final int HUD_MARGIN = 24;
 
    private static CleanFramebuffer cleanFrame;
+   private static CleanFramebuffer hudBackdrop;
    private static Overlay overlay;
    private static WindowFallback fallback;
    private static boolean pending;
    private static boolean fallbackHidden;
    private static boolean initialized;
+   private static boolean hudUnavailable;
+   private static boolean hudProtect;
+   private static boolean hudRegionValid;
+   private static int hudX;
+   private static int hudY;
+   private static int hudWidth;
+   private static int hudHeight;
+   private static int hudFrameWidth;
+   private static int hudFrameHeight;
 
    private StreamProof() {
    }
 
+   public static void beforeHud(Minecraft mc) {
+      hudProtect = false;
+      hudRegionValid = false;
+      if (!SUPPORTED || !isEnabled() || hudUnavailable || mc.theWorld == null || mc.gameSettings.showDebugInfo) {
+         return;
+      }
+
+      if (mc.gameSettings.hideGUI && mc.currentScreen == null) {
+         return;
+      }
+
+      if (ClientManagers.moduleManager == null || ClientManagers.moduleManager.arrayList == null
+         || !ClientManagers.moduleManager.arrayList.isToggled()) {
+         return;
+      }
+
+      try {
+         if (!FramebufferCopy.supported()) {
+            return;
+         }
+
+         if (!initialized) {
+            ensureOverlay();
+         }
+
+         if (overlay == null || !overlay.isUsable()) {
+            return;
+         }
+
+         Framebuffer source = mc.getRawFramebuffer();
+         if (source == null || source.framebufferWidth <= 0 || source.framebufferHeight <= 0) {
+            return;
+         }
+
+         if (hudBackdrop == null || hudBackdrop.framebufferWidth != source.framebufferWidth
+            || hudBackdrop.framebufferHeight != source.framebufferHeight) {
+            if (hudBackdrop != null) {
+               hudBackdrop.deleteFramebuffer();
+            }
+
+            hudBackdrop = new CleanFramebuffer(source.framebufferWidth, source.framebufferHeight);
+         }
+
+         FramebufferCopy.copy(source, hudBackdrop);
+         hudFrameWidth = source.framebufferWidth;
+         hudFrameHeight = source.framebufferHeight;
+         hudProtect = true;
+      } catch (Throwable error) {
+         hudUnavailable = true;
+         report(error);
+      }
+   }
+
+   public static void setHudRegion(int x, int y, int width, int height) {
+      if (!hudProtect || width <= 0 || height <= 0) {
+         return;
+      }
+
+      int left = Math.max(0, x - HUD_MARGIN);
+      int top = Math.max(0, y - HUD_MARGIN);
+      int right = Math.min(hudFrameWidth, x + width + HUD_MARGIN);
+      int bottom = Math.min(hudFrameHeight, y + height + HUD_MARGIN);
+      if (right <= left || bottom <= top) {
+         return;
+      }
+
+      hudX = left;
+      hudY = top;
+      hudWidth = right - left;
+      hudHeight = bottom - top;
+      hudRegionValid = true;
+   }
+
    public static void beforeScreenRender(Minecraft mc) {
       pending = false;
-      if (!SUPPORTED || !isClickGui(mc) || !isEnabled()) {
+      if (!SUPPORTED || !isEnabled()) {
          hideOverlay();
          releaseFallback();
          return;
       }
 
+      if (mc.theWorld == null) {
+         hudProtect = false;
+         hudRegionValid = false;
+      }
+
+      if (!isClickGui(mc)) {
+         releaseFallback();
+         return;
+      }
+
       if (!initialized) {
-         initialize();
+         ensureOverlay();
       }
 
-      if (overlay != null) {
-         try {
-            if (overlay.isUsable() && captureClean(mc)) {
-               pending = true;
-               return;
-            }
-         } catch (Throwable ignored) {
+      if (overlay == null) {
+         hideGameWindow();
+         return;
+      }
+
+      try {
+         if (overlay.isUsable() && captureClean(mc)) {
+            pending = true;
          }
-
-         dropOverlay(null);
+      } catch (Throwable ignored) {
       }
 
-      hideGameWindow();
+      if (!pending) {
+         dropOverlay(null);
+         hideGameWindow();
+      }
    }
 
    public static void beforePresent(Minecraft mc) {
-      if (!pending || overlay == null) {
+      if (overlay == null) {
+         pending = false;
+         return;
+      }
+
+      if (!SUPPORTED || !isEnabled()) {
+         pending = false;
+         hideOverlay();
+         releaseFallback();
          return;
       }
 
@@ -64,27 +169,45 @@ public final class StreamProof {
          return;
       }
 
+      if (!isClickGui(mc)) {
+         pending = false;
+      }
+
+      boolean clickGui = isClickGui(mc) && pending && cleanFrame != null;
+      boolean protect = hudProtect && hudRegionValid && hudBackdrop != null;
+      long now = System.nanoTime();
       try {
-         overlay.update(source, source.framebufferWidth, source.framebufferHeight, System.nanoTime());
+         if (clickGui) {
+            overlay.update(
+               source, source.framebufferWidth, source.framebufferHeight,
+               0, 0, source.framebufferWidth, source.framebufferHeight, now
+            );
+            if (protect) {
+               FramebufferCopy.copy(hudBackdrop, cleanFrame, hudX, hudY, hudWidth, hudHeight);
+            }
+         } else if (protect) {
+            overlay.update(
+               source, source.framebufferWidth, source.framebufferHeight,
+               hudX, hudY, hudWidth, hudHeight, now
+            );
+            FramebufferCopy.copy(hudBackdrop, source, hudX, hudY, hudWidth, hudHeight);
+         } else {
+            overlay.hide();
+         }
       } catch (Throwable error) {
          pending = false;
          dropOverlay(error);
-         hideGameWindow();
+         if (clickGui) {
+            hideGameWindow();
+         }
       }
    }
 
    public static void afterPresent(Minecraft mc) {
       pending = false;
       if (!isClickGui(mc)) {
-         hideOverlay();
          releaseFallback();
       }
-   }
-
-   public static void onClickGuiClosed() {
-      pending = false;
-      hideOverlay();
-      releaseFallback();
    }
 
    public static boolean shouldPresentClean() {
@@ -103,9 +226,12 @@ public final class StreamProof {
       return fallbackFrame;
    }
 
-   private static void initialize() {
-      initialized = true;
+   private static void ensureOverlay() {
+      if (initialized) {
+         return;
+      }
 
+      initialized = true;
       try {
          overlay = WINDOWS ? WindowsOverlay.create() : MacOverlay.create();
       } catch (Throwable error) {

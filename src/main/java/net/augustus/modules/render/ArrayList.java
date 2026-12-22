@@ -7,6 +7,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import net.augustus.modules.Categorys;
 import net.augustus.modules.Module;
+import net.augustus.stream.StreamProof;
 import net.augustus.utils.render.ShaderRenderPass;
 import net.augustus.font.DynamicFontUtil;
 import net.augustus.events.listeners.RenderListener;
@@ -72,6 +73,15 @@ public class ArrayList extends Module implements GuiScaleListener, RenderListene
    private final FontRenderer fontRenderer;
    private boolean animationsEnabled;
    private int lastFontSize;
+   private boolean hudTracking;
+   private float hudMinX;
+   private float hudMinY;
+   private float hudMaxX;
+   private float hudMaxY;
+   private float hudOriginX;
+   private float hudOriginY;
+   private float hudScaleX;
+   private float hudScaleY;
 
    public ArrayList() {
        super("ArrayList", "Modulliste", Color.CYAN, Categorys.RENDER);
@@ -218,6 +228,11 @@ public class ArrayList extends Module implements GuiScaleListener, RenderListene
          int value2 = (int)this.verticalSpacing.getValue();
          int n2 = (int)Math.max(0.0, this.lineGap.getValue());
          this.needsAnimationReset = false;
+         this.hudTracking = false;
+         this.hudMinX = Float.MAX_VALUE;
+         this.hudMinY = Float.MAX_VALUE;
+         this.hudMaxX = -Float.MAX_VALUE;
+         this.hudMaxY = -Float.MAX_VALUE;
          BlurShadowManager.enableOneShotPass(this.blurShadowSettings.isBlurActive(), this.blurShadowSettings.isShadowActive());
          BlurShadowManager.submitRenderTask(
             false,
@@ -225,13 +240,25 @@ public class ArrayList extends Module implements GuiScaleListener, RenderListene
                GL11.glPushMatrix();
                boolean flag2 = this.font.getSelectedValue().equals("Minecraft");
                GL11.glScaled((double)(1.0F / (float)sr.getScaleFactor()), (double)(1.0F / (float)sr.getScaleFactor()), 1.0);
-               GL11.glTranslated(
-                  (double)((int)(this.xPos.getValue() / 100.0 * (double)mc.displayWidth)),
-                  (double)((int)(this.yPos.getValue() / 100.0 * (double)mc.displayHeight)),
-                  0.0
-               );
+               int anchorX = (int)(this.xPos.getValue() / 100.0 * (double)mc.displayWidth);
+               int anchorY = (int)(this.yPos.getValue() / 100.0 * (double)mc.displayHeight);
+               boolean track = shaderRenderPass == ShaderRenderPass.NONE;
+               GL11.glTranslated((double)anchorX, (double)anchorY, 0.0);
                if (flag2) {
                   GL11.glScaled(this.scale.getValue(), this.scale.getValue(), 1.0);
+               }
+
+               if (track) {
+                  this.hudTracking = true;
+                  float viewScaleX = (float)((double)mc.displayWidth / sr.getScaledWidth_double());
+                  float viewScaleY = (float)((double)mc.displayHeight / sr.getScaledHeight_double());
+                  float baseScaleX = viewScaleX / (float)sr.getScaleFactor();
+                  float baseScaleY = viewScaleY / (float)sr.getScaleFactor();
+                  float fontScale = flag2 ? (float)this.scale.getValue() : 1.0F;
+                  this.hudOriginX = (float)anchorX * baseScaleX;
+                  this.hudOriginY = (float)anchorY * baseScaleY;
+                  this.hudScaleX = baseScaleX * fontScale;
+                  this.hudScaleY = baseScaleY * fontScale;
                }
 
                float f2 = (float)((int)((float)((double)(GuiIngameHook.hudTopOffsetY != 0.0F ? 1 : 0) + (double)GuiIngameHook.hudTopOffsetY * (1.0 / this.scale.getValue()))));
@@ -267,6 +294,13 @@ public class ArrayList extends Module implements GuiScaleListener, RenderListene
                      }
 
                      int n6 = flag ? n : -n;
+                     if (track) {
+                        this.trackHud(
+                           n5 - 3 + n6, f2 - (float)value2,
+                           n5 + (int)module2.getFullDisplayWidth() + 3 + n6, f2 + (float)n4 - (float)value2
+                        );
+                     }
+
                      RenderUtil.emitQuadVertices2D(
                         (double)(n5 - 3 + n6),
                         (double)(f2 - (float)value2),
@@ -340,6 +374,10 @@ public class ArrayList extends Module implements GuiScaleListener, RenderListene
 
                      int n9 = flag ? n : -n;
                      n7 += n9;
+                     if (track) {
+                        this.trackHud(n7, f2, n7 + (int)module3.getFullDisplayWidth(), f2 + (float)n4);
+                     }
+
                      GlStateManager.tryBlendFuncSeparate(770, 771, 1, 771);
                      if (flag2) {
                         if (flag3) {
@@ -401,9 +439,36 @@ public class ArrayList extends Module implements GuiScaleListener, RenderListene
                GL11.glPopMatrix();
             }
          );
+         if (this.hudTracking) {
+            int left = (int)Math.floor((double)this.hudOriginX + (double)this.hudMinX * (double)this.hudScaleX);
+            int top = (int)Math.floor((double)this.hudOriginY + (double)this.hudMinY * (double)this.hudScaleY);
+            int right = (int)Math.ceil((double)this.hudOriginX + (double)this.hudMaxX * (double)this.hudScaleX);
+            int bottom = (int)Math.ceil((double)this.hudOriginY + (double)this.hudMaxY * (double)this.hudScaleY);
+            if (right > left && bottom > top) {
+               StreamProof.setHudRegion(left, top, right - left, bottom - top);
+            }
+         }
       }
 
       RenderUtil.resetGlColorState();
+   }
+
+   private void trackHud(float x1, float y1, float x2, float y2) {
+      if (x1 < this.hudMinX) {
+         this.hudMinX = x1;
+      }
+
+      if (y1 < this.hudMinY) {
+         this.hudMinY = y1;
+      }
+
+      if (x2 > this.hudMaxX) {
+         this.hudMaxX = x2;
+      }
+
+      if (y2 > this.hudMaxY) {
+         this.hudMaxY = y2;
+      }
    }
 
    public void recalculateModuleDimensions() {

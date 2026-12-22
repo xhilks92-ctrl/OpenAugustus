@@ -169,8 +169,9 @@ final class MacOverlay implements Overlay {
    }
 
    @Override
-   public void update(Framebuffer source, int width, int height, long now) {
-      if (width <= 0 || height <= 0) {
+   public void update(Framebuffer source, int frameWidth, int frameHeight, int x, int y, int width, int height, long now) {
+      if (frameWidth <= 0 || frameHeight <= 0 || width <= 0 || height <= 0
+         || x < 0 || y < 0 || x + width > frameWidth || y + height > frameHeight) {
          return;
       }
 
@@ -181,32 +182,41 @@ final class MacOverlay implements Overlay {
       }
 
       this.requestedVisible = true;
-      if (this.visible && now - this.lastFrame < FRAME_INTERVAL) {
+      boolean fullscreen = Display.isFullscreen();
+      this.updateOffset(fullscreen);
+      int contentWidth = Display.getWidth();
+      int contentHeight = Display.getHeight();
+      int contentX = Display.getX() + (fullscreen ? 0 : this.offsetX);
+      int contentY = Display.getY() + (fullscreen ? 0 : this.offsetY);
+      int targetX = contentX + Math.round((float)x * contentWidth / frameWidth);
+      int targetY = contentY + Math.round((float)y * contentHeight / frameHeight);
+      int targetWidth = Math.max(1, Math.round((float)width * contentWidth / frameWidth));
+      int targetHeight = Math.max(1, Math.round((float)height * contentHeight / frameHeight));
+      boolean moved = targetX != this.frameX || targetY != this.frameY
+         || targetWidth != this.frameWidth || targetHeight != this.frameHeight;
+      if (this.visible && !moved && now - this.lastFrame < FRAME_INTERVAL) {
          return;
       }
 
-      boolean fullscreen = Display.isFullscreen();
-      this.updateOffset(fullscreen);
       this.ensureImage(width, height);
-
       synchronized (this.lock) {
          source.bindFramebuffer(false);
          try {
             this.readBuffer.clear();
-            GL11.glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, this.readBuffer);
-            for (int y = 0; y < height; y++) {
-               this.readInts.position((height - 1 - y) * width);
-               this.readInts.get(this.pixels, y * width, width);
+            GL11.glReadPixels(x, frameHeight - (y + height), width, height, GL_BGRA, GL_UNSIGNED_BYTE, this.readBuffer);
+            for (int row = 0; row < height; row++) {
+               this.readInts.position((height - 1 - row) * width);
+               this.readInts.get(this.pixels, row * width, width);
             }
          } finally {
             source.unbindFramebuffer();
          }
       }
 
-      this.frameX = Display.getX() + (fullscreen ? 0 : this.offsetX);
-      this.frameY = Display.getY() + (fullscreen ? 0 : this.offsetY);
-      this.frameWidth = Display.getWidth();
-      this.frameHeight = Display.getHeight();
+      this.frameX = targetX;
+      this.frameY = targetY;
+      this.frameWidth = targetWidth;
+      this.frameHeight = targetHeight;
       this.lastFrame = now;
       this.scheduleRepaint();
    }

@@ -12,7 +12,6 @@ import net.augustus.utils.audio.ClientSounds;
 import net.augustus.utils.render.BlurShadowManager;
 import net.augustus.utils.render.GlStateSaver;
 import net.augustus.utils.render.ShaderRenderPass;
-import net.augustus.stream.StreamProof;
 import java.awt.Color;
 import java.io.IOException;
 import net.minecraft.client.Minecraft;
@@ -357,7 +356,6 @@ public class ClickGuiScreen extends GuiScreen {
    @Override
    public void onGuiClosed() {
       this.mainWindow.onClose();
-      StreamProof.onClickGuiClosed();
       super.onGuiClosed();
    }
 

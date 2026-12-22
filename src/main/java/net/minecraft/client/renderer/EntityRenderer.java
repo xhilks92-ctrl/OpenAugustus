@@ -2191,6 +2191,7 @@ if (flag && this.mc.thePlayer != null) {
 
             this.renderEndNanoTime = System.nanoTime();
             this.mc.mcProfiler.endStartSection("gui");
+            StreamProof.beforeHud(this.mc);
             if (!this.mc.gameSettings.hideGUI || this.mc.currentScreen != null) {
                GlStateManager.alphaFunc(516, 0.1F);
                this.mc.ingameGUI.renderGameOverlay(f);
