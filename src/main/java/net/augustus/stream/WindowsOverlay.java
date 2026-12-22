@@ -261,6 +261,7 @@ final class WindowsOverlay implements Overlay {
 
       if (moved) {
          User32.INSTANCE.SetWindowPos(this.window, HWND_TOPMOST, targetX, targetY, targetWidth, targetHeight, SWP_NOACTIVATE);
+         User32Ext.INSTANCE.SetWindowDisplayAffinity(this.window, WDA_EXCLUDEFROMCAPTURE);
          this.lastX = targetX;
          this.lastY = targetY;
          this.lastWidth = targetWidth;

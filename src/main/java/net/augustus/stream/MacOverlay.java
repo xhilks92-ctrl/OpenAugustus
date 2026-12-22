@@ -64,7 +64,7 @@ final class MacOverlay implements Overlay {
    private int lastWidth = -1;
    private int lastHeight = -1;
    private long lastFrame;
-   private boolean fullscreen;
+   private long lastOffsetUpdate;
 
    private MacOverlay(Window window, int offsetX, int offsetY) {
       this.window = window;
@@ -175,6 +175,7 @@ final class MacOverlay implements Overlay {
          return;
       }
 
+      boolean wasActive = this.active;
       this.active = Display.isActive();
       if (!this.active) {
          this.hide();
@@ -182,12 +183,11 @@ final class MacOverlay implements Overlay {
       }
 
       this.requestedVisible = true;
-      boolean fullscreen = Display.isFullscreen();
-      this.updateOffset(fullscreen);
+      this.updateOffset(now, !wasActive);
       int contentWidth = Display.getWidth();
       int contentHeight = Display.getHeight();
-      int contentX = Display.getX() + (fullscreen ? 0 : this.offsetX);
-      int contentY = Display.getY() + (fullscreen ? 0 : this.offsetY);
+      int contentX = Display.getX() + this.offsetX;
+      int contentY = Display.getY() + this.offsetY;
       int targetX = contentX + Math.round((float)x * contentWidth / frameWidth);
       int targetY = contentY + Math.round((float)y * contentHeight / frameHeight);
       int targetWidth = Math.max(1, Math.round((float)width * contentWidth / frameWidth));
@@ -221,18 +221,18 @@ final class MacOverlay implements Overlay {
       this.scheduleRepaint();
    }
 
-   private void updateOffset(boolean fullscreen) {
-      if (fullscreen == this.fullscreen) {
+   private void updateOffset(long now, boolean force) {
+      if (!force && now - this.lastOffsetUpdate < 100_000_000L) {
          return;
       }
 
+      this.lastOffsetUpdate = now;
       try {
          MacWindows.WindowInfo game = MacWindows.findGameWindow();
          if (game != null) {
             int height = Display.getHeight();
             this.offsetX = game.x - Display.getX();
             this.offsetY = game.y + (game.height - height) - Display.getY();
-            this.fullscreen = fullscreen;
          }
       } catch (Throwable ignored) {
       }
@@ -280,6 +280,7 @@ final class MacOverlay implements Overlay {
             this.lastY = this.frameY;
             this.lastWidth = width;
             this.lastHeight = height;
+            this.applyNativeProperties();
          }
 
          if (!this.window.isVisible()) {
@@ -304,6 +305,8 @@ final class MacOverlay implements Overlay {
    }
 
    private void applyNativeProperties() {
+      this.window.setFocusableWindowState(false);
+      this.window.setAutoRequestFocus(false);
       setSharingType(this.nsWindow, 0);
       setIgnoresMouseEvents(this.nsWindow, true);
       setHasShadow(this.nsWindow, false);
