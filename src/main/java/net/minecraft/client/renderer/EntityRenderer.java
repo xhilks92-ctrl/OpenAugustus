@@ -33,6 +33,7 @@ import net.augustus.ClientManagers;
 import net.augustus.events.EventZoom;
 import net.augustus.events.listeners.WorldColorListener;
 import net.augustus.utils.input.MouseInputUtil;
+import net.augustus.stream.StreamProof;
 import net.augustus.utils.MoveUtil;
 import net.augustus.events.listeners.ZoomListener;
 import net.augustus.events.listeners.PerspectiveListener;
@@ -2215,6 +2216,7 @@ if (flag && this.mc.thePlayer != null) {
             TileEntityRendererDispatcher.instance.fontRenderer = this.mc.fontRendererObj;
          }
 
+         StreamProof.beforeScreenRender(this.mc);
          if (this.mc.currentScreen != null) {
             GlStateManager.clear(256);
 

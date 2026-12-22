@@ -48,6 +48,7 @@ import java.util.concurrent.FutureTask;
 import java.util.function.BiFunction;
 import javax.imageio.ImageIO;
 import net.augustus.modules.render.MotionBlur;
+import net.augustus.stream.StreamProof;
 import net.augustus.modules.world.NoPlaceDelay;
 import net.augustus.events.listeners.LeftClickListener;
 import net.augustus.events.EventGameLoop;
@@ -2528,7 +2529,7 @@ if (eventKey > 0) {
          keyCode = this.gameSettings.keyBindScreenshot.getKeyCode();
 
       if (eventKey == keyCode) {
-         ScreenShotHelper.saveScreenshotAsync(this.mcDataDir, this.displayWidth, this.displayHeight, this.framebufferMc);
+         ScreenShotHelper.saveScreenshotAsync(this.mcDataDir, this.displayWidth, this.displayHeight, StreamProof.screenshotFramebuffer(this, this.framebufferMc));
       }
    }
 
@@ -3039,7 +3040,13 @@ if (flag3) {
             this.framebufferMc.unbindFramebuffer();
             GlStateManager.popMatrix();
             GlStateManager.pushMatrix();
-            this.framebufferMc.framebufferRender(this.displayWidth, this.displayHeight);
+            StreamProof.beforePresent(this);
+            if (StreamProof.shouldPresentClean()) {
+               StreamProof.getPresentFramebuffer().framebufferRender(this.displayWidth, this.displayHeight);
+            } else {
+               this.framebufferMc.framebufferRender(this.displayWidth, this.displayHeight);
+            }
+            StreamProof.afterPresent(this);
             GlStateManager.popMatrix();
             GlStateManager.pushMatrix();
             GlStateManager.popMatrix();
@@ -4009,6 +4016,10 @@ this.mcSoundHandler.resumeSounds();
 
    public Framebuffer getFramebuffer() {
       return BlurShadowManager.isHudCompositionActive() ? this.blurFramebuffer : this.framebufferMc;
+   }
+
+   public Framebuffer getRawFramebuffer() {
+      return this.framebufferMc;
    }
 
    public NetHandlerPlayClient getNetHandler() {

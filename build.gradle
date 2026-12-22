@@ -438,7 +438,7 @@ tasks.named('assemble') {
     dependsOn fatJar
 }
 
-def compatibilityClientName = 'OpenAugustus'
+def compatibilityClientName = 'Prism'
 def compatibilityDir = layout.buildDirectory.dir("compatibility/${compatibilityClientName}")
 def compatibilityServicesDir = layout.buildDirectory.dir('tmp/compatibilityJar-services')
 

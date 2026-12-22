@@ -1,0 +1,409 @@
+package net.augustus.stream;
+
+import com.sun.jna.Function;
+import com.sun.jna.Library;
+import com.sun.jna.Native;
+import com.sun.jna.NativeLibrary;
+import com.sun.jna.Pointer;
+import java.awt.Canvas;
+import java.awt.Color;
+import java.awt.Frame;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.Window;
+import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.IntBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
+import javax.swing.SwingUtilities;
+import net.minecraft.client.shader.Framebuffer;
+import org.lwjgl.BufferUtils;
+import org.lwjgl.opengl.Display;
+import org.lwjgl.opengl.GL11;
+
+final class MacOverlay implements Overlay {
+   private static final long FRAME_INTERVAL = 15_000_000L;
+   private static final int GL_BGRA = 0x80E1;
+   private static final int GL_UNSIGNED_BYTE = 0x1401;
+   private static final long WINDOW_BEHAVIOR = 321L;
+
+   private static Function msgSend;
+   private static Pointer selSetSharingType;
+   private static Pointer selSetIgnoresMouseEvents;
+   private static Pointer selSetHasShadow;
+   private static Pointer selSetCollectionBehavior;
+   private static Pointer selSharingType;
+
+   private final Window window;
+   private final Object lock = new Object();
+   private final AtomicBoolean repaintQueued = new AtomicBoolean();
+   private int offsetX;
+   private int offsetY;
+   private Canvas canvas;
+   private long nsWindow;
+   private BufferedImage image;
+   private int[] pixels;
+   private ByteBuffer readBuffer;
+   private IntBuffer readInts;
+   private int imageWidth;
+   private int imageHeight;
+   private volatile boolean active;
+   private volatile boolean requestedVisible;
+   private volatile boolean visible;
+   private volatile int frameX;
+   private volatile int frameY;
+   private volatile int frameWidth;
+   private volatile int frameHeight;
+   private int lastX = Integer.MIN_VALUE;
+   private int lastY = Integer.MIN_VALUE;
+   private int lastWidth = -1;
+   private int lastHeight = -1;
+   private long lastFrame;
+   private boolean fullscreen;
+
+   private MacOverlay(Window window, int offsetX, int offsetY) {
+      this.window = window;
+      this.offsetX = offsetX;
+      this.offsetY = offsetY;
+   }
+
+   static MacOverlay create() {
+      if (!Display.isCreated()) {
+         return null;
+      }
+
+      initObjc();
+
+      MacWindows.WindowInfo game = MacWindows.findGameWindow();
+      if (game == null) {
+         return null;
+      }
+
+      int width = Display.getWidth();
+      int height = Display.getHeight();
+      if (Math.abs(game.width - width) > 1 || game.height < height) {
+         return null;
+      }
+
+      int offsetX = game.x - Display.getX();
+      int offsetY = game.y + (game.height - height) - Display.getY();
+      final MacOverlay[] created = new MacOverlay[1];
+      Runnable task = () -> {
+         created[0] = createOnEdt(offsetX, offsetY);
+      };
+
+      try {
+         if (SwingUtilities.isEventDispatchThread()) {
+            task.run();
+         } else {
+            SwingUtilities.invokeAndWait(task);
+         }
+      } catch (Exception ignored) {
+         return null;
+      }
+
+      return created[0];
+   }
+
+   private static MacOverlay createOnEdt(int offsetX, int offsetY) {
+      Window window = new Window((Frame)null);
+      window.setFocusableWindowState(false);
+      window.setAutoRequestFocus(false);
+      window.setAlwaysOnTop(true);
+      window.setBackground(Color.BLACK);
+      window.setSize(1, 1);
+
+      MacOverlay overlay = new MacOverlay(window, offsetX, offsetY);
+      overlay.canvas = overlay.new Surface();
+      window.add(overlay.canvas);
+      window.addNotify();
+
+      try {
+         overlay.nsWindow = nsWindowHandle(window);
+      } catch (Exception ignored) {
+         window.dispose();
+         return null;
+      }
+
+      if (overlay.nsWindow == 0L) {
+         window.dispose();
+         return null;
+      }
+
+      return overlay;
+   }
+
+   static WindowFallback createWindowFallback() {
+      initObjc();
+      final long gameWindow = gameWindowHandle();
+      if (gameWindow == 0L) {
+         return null;
+      }
+
+      final int originalSharing = sharingType(gameWindow);
+      return hidden -> setSharingType(gameWindow, hidden ? 0 : originalSharing);
+   }
+
+   private static void initObjc() {
+      if (msgSend != null) {
+         return;
+      }
+
+      ObjC objc = ObjC.INSTANCE;
+      msgSend = NativeLibrary.getInstance("objc").getFunction("objc_msgSend");
+      selSetSharingType = objc.sel_registerName("setSharingType:");
+      selSetIgnoresMouseEvents = objc.sel_registerName("setIgnoresMouseEvents:");
+      selSetHasShadow = objc.sel_registerName("setHasShadow:");
+      selSetCollectionBehavior = objc.sel_registerName("setCollectionBehavior:");
+      selSharingType = objc.sel_registerName("sharingType");
+   }
+
+   @Override
+   public boolean isUsable() {
+      return this.nsWindow != 0L && this.window.isDisplayable();
+   }
+
+   @Override
+   public void update(Framebuffer source, int width, int height, long now) {
+      if (width <= 0 || height <= 0) {
+         return;
+      }
+
+      this.active = Display.isActive();
+      if (!this.active) {
+         this.hide();
+         return;
+      }
+
+      this.requestedVisible = true;
+      if (this.visible && now - this.lastFrame < FRAME_INTERVAL) {
+         return;
+      }
+
+      boolean fullscreen = Display.isFullscreen();
+      this.updateOffset(fullscreen);
+      this.ensureImage(width, height);
+
+      synchronized (this.lock) {
+         source.bindFramebuffer(false);
+         try {
+            this.readBuffer.clear();
+            GL11.glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, this.readBuffer);
+            for (int y = 0; y < height; y++) {
+               this.readInts.position((height - 1 - y) * width);
+               this.readInts.get(this.pixels, y * width, width);
+            }
+         } finally {
+            source.unbindFramebuffer();
+         }
+      }
+
+      this.frameX = Display.getX() + (fullscreen ? 0 : this.offsetX);
+      this.frameY = Display.getY() + (fullscreen ? 0 : this.offsetY);
+      this.frameWidth = Display.getWidth();
+      this.frameHeight = Display.getHeight();
+      this.lastFrame = now;
+      this.scheduleRepaint();
+   }
+
+   private void updateOffset(boolean fullscreen) {
+      if (fullscreen == this.fullscreen) {
+         return;
+      }
+
+      try {
+         MacWindows.WindowInfo game = MacWindows.findGameWindow();
+         if (game != null) {
+            int height = Display.getHeight();
+            this.offsetX = game.x - Display.getX();
+            this.offsetY = game.y + (game.height - height) - Display.getY();
+            this.fullscreen = fullscreen;
+         }
+      } catch (Throwable ignored) {
+      }
+   }
+
+   private void ensureImage(int width, int height) {
+      synchronized (this.lock) {
+         if (this.image != null && this.imageWidth == width && this.imageHeight == height) {
+            return;
+         }
+
+         this.image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+         this.pixels = ((DataBufferInt)this.image.getRaster().getDataBuffer()).getData();
+         this.readBuffer = BufferUtils.createByteBuffer(width * height * 4).order(ByteOrder.LITTLE_ENDIAN);
+         this.readInts = this.readBuffer.asIntBuffer();
+         this.imageWidth = width;
+         this.imageHeight = height;
+      }
+   }
+
+   private void scheduleRepaint() {
+      if (this.repaintQueued.compareAndSet(false, true)) {
+         SwingUtilities.invokeLater(this::onEdtUpdate);
+      }
+   }
+
+   private void onEdtUpdate() {
+      this.repaintQueued.set(false);
+      if (!this.requestedVisible || !this.active || !this.window.isDisplayable()) {
+         this.setVisible(false);
+         return;
+      }
+
+      int width = this.frameWidth;
+      int height = this.frameHeight;
+      if (width <= 0 || height <= 0) {
+         this.setVisible(false);
+         return;
+      }
+
+      try {
+         if (this.frameX != this.lastX || this.frameY != this.lastY || width != this.lastWidth || height != this.lastHeight) {
+            this.window.setBounds(this.frameX, this.frameY, width, height);
+            this.lastX = this.frameX;
+            this.lastY = this.frameY;
+            this.lastWidth = width;
+            this.lastHeight = height;
+         }
+
+         if (!this.window.isVisible()) {
+            this.applyNativeProperties();
+            this.window.setVisible(true);
+            this.applyNativeProperties();
+            this.visible = true;
+         }
+
+         this.canvas.repaint();
+      } catch (Throwable ignored) {
+         this.setVisible(false);
+      }
+   }
+
+   private void setVisible(boolean show) {
+      if (this.window.isDisplayable() && this.window.isVisible() != show) {
+         this.window.setVisible(show);
+      }
+
+      this.visible = show;
+   }
+
+   private void applyNativeProperties() {
+      setSharingType(this.nsWindow, 0);
+      setIgnoresMouseEvents(this.nsWindow, true);
+      setHasShadow(this.nsWindow, false);
+      setCollectionBehavior(this.nsWindow, WINDOW_BEHAVIOR);
+   }
+
+   @Override
+   public void hide() {
+      this.requestedVisible = false;
+      if (!this.visible) {
+         return;
+      }
+
+      if (SwingUtilities.isEventDispatchThread()) {
+         this.setVisible(false);
+      } else {
+         SwingUtilities.invokeLater(() -> {
+            if (!MacOverlay.this.requestedVisible) {
+               MacOverlay.this.setVisible(false);
+            }
+         });
+      }
+   }
+
+   private boolean paint(Graphics graphics) {
+      synchronized (this.lock) {
+         if (this.image == null) {
+            return false;
+         }
+
+         Graphics2D graphics2D = (Graphics2D)graphics;
+         Object hint = graphics2D.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
+         graphics2D.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+         graphics2D.drawImage(this.image, 0, 0, this.canvas.getWidth(), this.canvas.getHeight(), null);
+         if (hint != null) {
+            graphics2D.setRenderingHint(RenderingHints.KEY_INTERPOLATION, hint);
+         }
+      }
+
+      return true;
+   }
+
+   private static long nsWindowHandle(Window window) throws Exception {
+      Object peer = window.getPeer();
+      if (peer == null) {
+         window.addNotify();
+         peer = window.getPeer();
+      }
+
+      if (peer == null) {
+         return 0L;
+      }
+
+      Object platformWindow = peer.getClass().getMethod("getPlatformWindow").invoke(peer);
+      Field pointer = Class.forName("sun.lwawt.macosx.CFRetainedResource").getDeclaredField("ptr");
+      pointer.setAccessible(true);
+      return pointer.getLong(platformWindow);
+   }
+
+   private static long gameWindowHandle() {
+      try {
+         Method getImplementation = Display.class.getDeclaredMethod("getImplementation");
+         getImplementation.setAccessible(true);
+         Object implementation = getImplementation.invoke(null);
+         Field windowField = implementation.getClass().getDeclaredField("window");
+         windowField.setAccessible(true);
+         ByteBuffer windowBuffer = (ByteBuffer)windowField.get(implementation);
+         Pointer base = Native.getDirectBufferPointer(windowBuffer);
+         long window = base.getLong(0L);
+         int sharing = sharingType(window);
+         return sharing >= 0 && sharing <= 2 ? window : 0L;
+      } catch (Throwable ignored) {
+         return 0L;
+      }
+   }
+
+   private static void setSharingType(long nsWindow, int sharingType) {
+      msgSend.invoke(Void.class, new Object[]{Pointer.createConstant(nsWindow), selSetSharingType, Long.valueOf(sharingType)});
+   }
+
+   private static int sharingType(long nsWindow) {
+      Object value = msgSend.invoke(Long.class, new Object[]{Pointer.createConstant(nsWindow), selSharingType});
+      return value == null ? -1 : ((Number)value).intValue();
+   }
+
+   private static void setIgnoresMouseEvents(long nsWindow, boolean ignore) {
+      msgSend.invoke(Void.class, new Object[]{Pointer.createConstant(nsWindow), selSetIgnoresMouseEvents, Byte.valueOf((byte)(ignore ? 1 : 0))});
+   }
+
+   private static void setHasShadow(long nsWindow, boolean shadow) {
+      msgSend.invoke(Void.class, new Object[]{Pointer.createConstant(nsWindow), selSetHasShadow, Byte.valueOf((byte)(shadow ? 1 : 0))});
+   }
+
+   private static void setCollectionBehavior(long nsWindow, long behavior) {
+      msgSend.invoke(Void.class, new Object[]{Pointer.createConstant(nsWindow), selSetCollectionBehavior, Long.valueOf(behavior)});
+   }
+
+   private final class Surface extends Canvas {
+      @Override
+      public void paint(Graphics graphics) {
+         if (!MacOverlay.this.paint(graphics)) {
+            graphics.setColor(Color.BLACK);
+            graphics.fillRect(0, 0, this.getWidth(), this.getHeight());
+         }
+      }
+   }
+
+   private interface ObjC extends Library {
+      ObjC INSTANCE = Native.load("objc", ObjC.class);
+
+      Pointer sel_registerName(String name);
+   }
+}
