@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.Map;
 import net.augustus.events.listeners.SprintListener;
 import net.augustus.events.SprintEventType;
+import net.augustus.utils.SteveView;
 import net.augustus.Augustus;
 import net.augustus.events.EventSprint;
 import net.minecraft.client.Minecraft;
@@ -77,6 +78,10 @@ public abstract class AbstractClientPlayer extends EntityPlayer {
    }
 
    public String getSkinType() {
+      if (SteveView.isEnabled() && this instanceof EntityOtherPlayerMP) {
+         return "default";
+      }
+
       NetworkPlayerInfo playerInfo2 = this.getPlayerInfo();
       return playerInfo2 == null ? DefaultPlayerSkin.getSkinType(this.getUniqueID()) : playerInfo2.getSkinType();
    }
@@ -129,6 +134,10 @@ public abstract class AbstractClientPlayer extends EntityPlayer {
    }
 
    public ResourceLocation getLocationSkin() {
+      if (SteveView.isEnabled() && this instanceof EntityOtherPlayerMP) {
+         return new ResourceLocation("textures/entity/steve.png");
+      }
+
       NetworkPlayerInfo playerInfo2 = this.getPlayerInfo();
       return playerInfo2 == null ? DefaultPlayerSkin.getDefaultSkin(this.getUniqueID()) : playerInfo2.getLocationSkin();
    }

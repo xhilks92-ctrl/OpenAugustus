@@ -1,6 +1,7 @@
 package net.augustus.modules.render;
 
 import java.awt.Color;
+import net.augustus.clickgui.ClickGuiScreen;
 import net.augustus.modules.Categorys;
 import net.augustus.modules.Module;
 import net.augustus.utils.render.ShaderRenderPass;
@@ -11,6 +12,7 @@ import net.augustus.settings.ColorSetting;
 import net.augustus.events.listeners.RenderGuiBackgroundListener;
 import net.augustus.render.RenderUtil;
 import net.augustus.utils.render.BlurShadowManager;
+import net.augustus.stream.StreamProof;
 import net.augustus.settings.BooleanValue;
 import net.augustus.settings.SettingGroup;
 import net.minecraft.client.gui.GuiScreen;
@@ -55,7 +57,12 @@ public class CustomGuiBGColor extends Module implements RenderGuiBackgroundListe
             int alphaFunc = GlStateManager.getAlphaFunc();
             float alphaRef = GlStateManager.getAlphaRef();
             GlStateManager.alphaFunc(alphaFunc, 0.0F);
-            BlurShadowManager.enableOneShotPass(CustomGuiBgScreenOption.getBlurSetting(customGuiBgScreenOption).getValue(), false);
+            boolean blur = CustomGuiBgScreenOption.getBlurSetting(customGuiBgScreenOption).getValue();
+            if (guiScreen instanceof ClickGuiScreen && StreamProof.isEnabled()) {
+               blur = false;
+            }
+
+            BlurShadowManager.enableOneShotPass(blur, false);
             BlurShadowManager.submitRenderTask(false, shaderRenderPass -> renderGuiBackgroundPass(guiScreen, customGuiBgScreenOption, shaderRenderPass));
             GlStateManager.alphaFunc(alphaFunc, alphaRef);
             if (isGuiLayerEnabled) {

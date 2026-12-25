@@ -57,6 +57,7 @@ import net.augustus.events.listeners.WindowResizeListener;
 import net.augustus.render.GpuVendorDetector;
 import net.augustus.commands.impl.ClickerCommand;
 import net.augustus.utils.HolidayDetector;
+import net.augustus.utils.SteveView;
 import net.augustus.utils.network.PacketFlushMarker;
 import net.augustus.events.EventKey;
 import net.augustus.ClientManagers;
@@ -704,6 +705,10 @@ if (tag2.hasKey("Owner")) {
    }
 
    public void runTick(int n, int n2) throws IOException {
+      if (SteveView.tick(this.thePlayer != null && this.currentScreen == null)) {
+         this.ingameGUI.setRecordPlaying(SteveView.message(), false);
+      }
+
       GuiScreen screen = null, screen2 = null;
       Minecraft mc = null, mc2 = null, mc3 = null, mc4 = null, mc5 = null, mc6 = null, mc7 = null, mc8 = null, mc9 = null, mc10 = null, mc11 = null, mc12 = null, mc13 = null, mc14 = null, mc15 = null;
       EntityPlayerSP player = null, player2 = null;
