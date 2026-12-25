@@ -241,8 +241,7 @@ final class WindowsOverlay implements Overlay {
       int targetHeight = Math.max(1, Math.round((float)height * clientHeight / frameHeight));
       boolean moved = targetX != this.lastX || targetY != this.lastY
          || targetWidth != this.lastWidth || targetHeight != this.lastHeight;
-      long interval = width == frameWidth && height == frameHeight ? Overlay.fullFrameInterval() : FRAME_INTERVAL;
-      if (this.visible && !moved && now - this.lastFrame < interval) {
+      if (this.visible && !moved && now - this.lastFrame < FRAME_INTERVAL) {
          return;
       }
 

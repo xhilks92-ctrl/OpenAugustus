@@ -25,6 +25,9 @@ import net.minecraft.client.shader.Framebuffer;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.Display;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL21;
+import org.lwjgl.opengl.GLContext;
 
 final class MacOverlay implements Overlay {
    private static final long FRAME_INTERVAL = 15_000_000L;
@@ -74,6 +77,16 @@ final class MacOverlay implements Overlay {
    private int lastWidth = -1;
    private int lastHeight = -1;
    private long lastFrame;
+   private int pixelBuffer;
+   private long pixelBufferCapacity;
+   private boolean readbackPending;
+   private boolean readbackUnavailable;
+   private int pendingWidth;
+   private int pendingHeight;
+   private int pendingTargetX;
+   private int pendingTargetY;
+   private int pendingTargetWidth;
+   private int pendingTargetHeight;
 
    private MacOverlay(Window window) {
       this.window = window;
@@ -196,14 +209,22 @@ final class MacOverlay implements Overlay {
       }
 
       this.requestedVisible = true;
+      if (this.canReadAsync()) {
+         this.flushPending();
+      }
+
       int targetX = this.contentX + Math.round((float)x * this.contentWidth / frameWidth);
       int targetY = this.contentY + Math.round((float)y * this.contentHeight / frameHeight);
       int targetWidth = Math.max(1, Math.round((float)width * this.contentWidth / frameWidth));
       int targetHeight = Math.max(1, Math.round((float)height * this.contentHeight / frameHeight));
       boolean moved = targetX != this.frameX || targetY != this.frameY
          || targetWidth != this.frameWidth || targetHeight != this.frameHeight;
-      long interval = width == frameWidth && height == frameHeight ? Overlay.fullFrameInterval() : FRAME_INTERVAL;
-      if (this.visible && !moved && now - this.lastFrame < interval) {
+      if (this.visible && !moved && now - this.lastFrame < FRAME_INTERVAL) {
+         return;
+      }
+
+      if (this.canReadAsync() && this.requestRead(source, x, y, width, height, frameHeight, targetX, targetY, targetWidth, targetHeight)) {
+         this.lastFrame = now;
          return;
       }
 
@@ -228,6 +249,109 @@ final class MacOverlay implements Overlay {
       this.frameHeight = targetHeight;
       this.lastFrame = now;
       this.scheduleRepaint();
+   }
+
+   private boolean canReadAsync() {
+      return !this.readbackUnavailable && GLContext.getCapabilities().OpenGL15;
+   }
+
+   private boolean requestRead(Framebuffer source, int x, int y, int width, int height, int frameHeight,
+         int targetX, int targetY, int targetWidth, int targetHeight) {
+      long bytes = (long)width * (long)height * 4L;
+      if (!this.ensurePixelBuffer(bytes)) {
+         return false;
+      }
+
+      int previousBinding = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
+      source.bindFramebuffer(false);
+      try {
+         GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, this.pixelBuffer);
+         GL11.glReadPixels(x, frameHeight - (y + height), width, height, GL_BGRA, GL_UNSIGNED_BYTE, 0L);
+      } finally {
+         GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, previousBinding);
+         source.unbindFramebuffer();
+      }
+
+      this.pendingWidth = width;
+      this.pendingHeight = height;
+      this.pendingTargetX = targetX;
+      this.pendingTargetY = targetY;
+      this.pendingTargetWidth = targetWidth;
+      this.pendingTargetHeight = targetHeight;
+      this.readbackPending = true;
+      return true;
+   }
+
+   private boolean ensurePixelBuffer(long bytes) {
+      if (this.pixelBuffer == 0) {
+         int previousBinding = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
+         this.pixelBuffer = GL15.glGenBuffers();
+         if (this.pixelBuffer == 0) {
+            this.readbackUnavailable = true;
+            return false;
+         }
+
+         GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, this.pixelBuffer);
+         GL15.glBufferData(GL21.GL_PIXEL_PACK_BUFFER, bytes, GL15.GL_STREAM_READ);
+         GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, previousBinding);
+         this.pixelBufferCapacity = bytes;
+         return true;
+      }
+
+      if (this.pixelBufferCapacity < bytes) {
+         int previousBinding = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
+         GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, this.pixelBuffer);
+         GL15.glBufferData(GL21.GL_PIXEL_PACK_BUFFER, bytes, GL15.GL_STREAM_READ);
+         GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, previousBinding);
+         this.pixelBufferCapacity = bytes;
+      }
+
+      return true;
+   }
+
+   private void flushPending() {
+      if (!this.readbackPending) {
+         return;
+      }
+
+      this.readbackPending = false;
+      int width = this.pendingWidth;
+      int height = this.pendingHeight;
+      this.ensureImage(width, height);
+      int previousBinding = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
+      GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, this.pixelBuffer);
+      boolean copied = false;
+      try {
+         ByteBuffer mapped = GL15.glMapBuffer(GL21.GL_PIXEL_PACK_BUFFER, GL15.GL_READ_ONLY, null);
+         if (mapped == null) {
+            this.readbackUnavailable = true;
+            return;
+         }
+
+         try {
+            IntBuffer ints = mapped.asIntBuffer();
+            synchronized (this.lock) {
+               for (int row = 0; row < height; row++) {
+                  ints.position((height - 1 - row) * width);
+                  ints.get(this.pixels, row * width, width);
+               }
+
+               this.frameX = this.pendingTargetX;
+               this.frameY = this.pendingTargetY;
+               this.frameWidth = this.pendingTargetWidth;
+               this.frameHeight = this.pendingTargetHeight;
+            }
+            copied = true;
+         } finally {
+            GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER);
+         }
+      } finally {
+         GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, previousBinding);
+      }
+
+      if (copied) {
+         this.scheduleRepaint();
+      }
    }
 
    private void updateContent(long now, boolean force) {
@@ -345,6 +469,7 @@ final class MacOverlay implements Overlay {
    @Override
    public void hide() {
       this.requestedVisible = false;
+      this.readbackPending = false;
       if (!this.visible) {
          return;
       }
