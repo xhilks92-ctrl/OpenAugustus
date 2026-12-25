@@ -29,6 +29,7 @@ public class ClickGui extends Module implements DownloadTerrainListener, TickLis
    public BooleanValue germanMode;
    public final BooleanValue openInInventory;
    public final BooleanValue streamProof;
+   public final DoubleValue streamProofFps;
    public final BlurShadowSettings clickGui;
    public final BooleanValue outline;
    public final DoubleValue alpha;
@@ -61,6 +62,7 @@ public class ClickGui extends Module implements DownloadTerrainListener, TickLis
       this.germanMode = (BooleanValue)booleanValue.withChangeListener(listener);
       this.openInInventory = new BooleanValue(this, "OpenInInventory", true);
       this.streamProof = new BooleanValue(this, "StreamProof", true);
+      this.streamProofFps = (DoubleValue)new DoubleValue(this, "StreamProof FPS", 30.0, 15.0, 120.0, 0).visibleWhen(() -> this.streamProof.getValue());
       this.clickGui = new BlurShadowSettings(this, "ClickGui").withCustomShadowColor(Color.black);
       this.outline = new BooleanValue(this, "Outline", true);
       this.alpha = new DoubleValue(this, "Alpha", 200.0, 0.0, 255.0, 0);

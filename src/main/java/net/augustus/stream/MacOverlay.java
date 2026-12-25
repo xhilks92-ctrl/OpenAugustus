@@ -202,7 +202,8 @@ final class MacOverlay implements Overlay {
       int targetHeight = Math.max(1, Math.round((float)height * this.contentHeight / frameHeight));
       boolean moved = targetX != this.frameX || targetY != this.frameY
          || targetWidth != this.frameWidth || targetHeight != this.frameHeight;
-      if (this.visible && !moved && now - this.lastFrame < FRAME_INTERVAL) {
+      long interval = width == frameWidth && height == frameHeight ? Overlay.fullFrameInterval() : FRAME_INTERVAL;
+      if (this.visible && !moved && now - this.lastFrame < interval) {
          return;
       }
 
