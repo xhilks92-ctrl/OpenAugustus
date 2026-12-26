@@ -81,6 +81,7 @@ final class MacOverlay implements Overlay {
    private long pixelBufferCapacity;
    private boolean readbackPending;
    private boolean readbackUnavailable;
+   private volatile boolean nativeReady;
    private int pendingWidth;
    private int pendingHeight;
    private int pendingTargetX;
@@ -153,6 +154,7 @@ final class MacOverlay implements Overlay {
          return null;
       }
 
+      overlay.prepareNativeProperties();
       return overlay;
    }
 
@@ -163,8 +165,8 @@ final class MacOverlay implements Overlay {
          return null;
       }
 
-      final int originalSharing = sharingType(gameWindow);
-      return hidden -> setSharingType(gameWindow, hidden ? 0 : originalSharing);
+      final int originalSharing = MacThreading.call(() -> sharingType(gameWindow));
+      return hidden -> MacThreading.run(() -> setSharingType(gameWindow, hidden ? 0 : originalSharing));
    }
 
    private static void initObjc() {
@@ -423,6 +425,10 @@ final class MacOverlay implements Overlay {
          return;
       }
 
+      if (!this.window.isVisible() && !this.nativeReady) {
+         return;
+      }
+
       try {
          if (this.frameX != this.lastX || this.frameY != this.lastY || width != this.lastWidth || height != this.lastHeight) {
             this.window.setBounds(this.frameX, this.frameY, width, height);
@@ -430,16 +436,13 @@ final class MacOverlay implements Overlay {
             this.lastY = this.frameY;
             this.lastWidth = width;
             this.lastHeight = height;
-            this.applyNativeProperties();
-            orderFrontRegardless(this.nsWindow);
+            this.refreshNativeProperties();
          }
 
          if (!this.window.isVisible()) {
-            this.applyNativeProperties();
             this.window.setVisible(true);
-            this.applyNativeProperties();
-            orderFrontRegardless(this.nsWindow);
             this.visible = true;
+            this.refreshNativeProperties();
          }
 
          this.canvas.repaint();
@@ -456,9 +459,21 @@ final class MacOverlay implements Overlay {
       this.visible = show;
    }
 
+   private void prepareNativeProperties() {
+      MacThreading.run(() -> {
+         this.applyNativeProperties();
+         this.nativeReady = true;
+      });
+   }
+
+   private void refreshNativeProperties() {
+      MacThreading.run(() -> {
+         this.applyNativeProperties();
+         orderFrontRegardless(this.nsWindow);
+      });
+   }
+
    private void applyNativeProperties() {
-      this.window.setFocusableWindowState(false);
-      this.window.setAutoRequestFocus(false);
       setSharingType(this.nsWindow, 0);
       setIgnoresMouseEvents(this.nsWindow, true);
       setHasShadow(this.nsWindow, false);
@@ -530,7 +545,7 @@ final class MacOverlay implements Overlay {
          ByteBuffer windowBuffer = (ByteBuffer)windowField.get(implementation);
          Pointer base = Native.getDirectBufferPointer(windowBuffer);
          long window = base.getLong(0L);
-         int sharing = sharingType(window);
+         int sharing = MacThreading.call(() -> sharingType(window));
          return sharing >= 0 && sharing <= 2 ? window : 0L;
       } catch (Throwable ignored) {
          return 0L;
